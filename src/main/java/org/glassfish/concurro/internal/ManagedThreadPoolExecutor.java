@@ -24,6 +24,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
 import org.glassfish.concurro.AbstractManagedThread;
+import org.glassfish.concurro.spi.ContextHandle;
 
 /**
  * ThreadPoolExecutor for running tasks submitted to ManagedExecutorServiceImpl.
@@ -62,14 +63,13 @@ public class ManagedThreadPoolExecutor extends ThreadPoolExecutor {
 
     @Override
     protected void afterExecute(Runnable r, Throwable t) {
-        super.afterExecute(r, t);
-
         ManagedFutureTask task = (ManagedFutureTask) r;
+        final ContextHandle contextHandleForReset = task.setupContext();
         try {
+            super.afterExecute(r, t);
             task.done(t);
-        }
-        finally {
-            task.resetContext();
+        } finally {
+            task.resetContext(contextHandleForReset);
             // Kill thread if thread older than threadLifeTime
             if (threadLifeTime > 0) {
                 Thread thread = Thread.currentThread();
@@ -88,8 +88,12 @@ public class ManagedThreadPoolExecutor extends ThreadPoolExecutor {
         super.beforeExecute(t, r);
 
         ManagedFutureTask task = (ManagedFutureTask) r;
-        task.setupContext();
-        task.starting(t);
+        final ContextHandle contextHandleForReset = task.setupContext();
+        try {
+            task.starting(t);
+        } finally {
+            task.resetContext(contextHandleForReset);
+        }
     }
 
 }

@@ -23,6 +23,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
+
 import org.glassfish.concurro.AbstractManagedExecutorService;
 import org.glassfish.concurro.spi.ContextHandle;
 import org.glassfish.concurro.spi.ContextSetupProvider;
@@ -46,7 +47,6 @@ public class ManagedFutureTask<V> extends FutureTask<V> implements Future<V> {
     final boolean isContextualCallback;
 
     protected ContextHandle contextHandleForSetup;
-    protected ContextHandle contextHandleForReset;
 
     protected Throwable taskRunThrowable;
     protected TaskDoneCallback<V> taskDoneCallback;
@@ -92,20 +92,21 @@ public class ManagedFutureTask<V> extends FutureTask<V> implements Future<V> {
         }
     }
 
-    public void setupContext() {
+    public ContextHandle setupContext() {
         ContextSetupProvider contextSetupProvider = executor.getContextSetupProvider();
         if (contextSetupProvider != null) {
             try {
-                contextHandleForReset = contextSetupProvider.setup(contextHandleForSetup);
+                return contextSetupProvider.setup(contextHandleForSetup);
             } catch (IllegalStateException ex) {
                 // Context handle not in valid state. Do not run the task.
                 contextSetupException = ex;
             }
         }
+        return null;
     }
 
-    public void resetContext() {
-        if (contextSetupException == null) {
+    public void resetContext(ContextHandle contextHandleForReset) {
+        if (contextHandleForReset != null) {
             // Only call reset() if setupContext() was called successfully
             ContextSetupProvider contextSetupProvider = executor.getContextSetupProvider();
             if (contextSetupProvider != null) {
@@ -116,6 +117,15 @@ public class ManagedFutureTask<V> extends FutureTask<V> implements Future<V> {
 
     @Override
     public void run() {
+        final ContextHandle contextHandleForReset = contextSetupException == null ? setupContext() : null;
+        try {
+            runOnContext();
+        } finally {
+            resetContext(contextHandleForReset);
+        }
+    }
+
+    protected void runOnContext() {
         if (contextSetupException == null) {
             super.run();
         } else {
@@ -125,12 +135,20 @@ public class ManagedFutureTask<V> extends FutureTask<V> implements Future<V> {
 
     @Override
     public boolean runAndReset() {
+        final ContextHandle contextHandleForReset = contextSetupException == null ? setupContext() : null;
+        try {
+            return runAndResetOnContext();
+        } finally {
+            resetContext(contextHandleForReset);
+        }
+    }
+
+    protected boolean runAndResetOnContext() {
         if (contextSetupException == null) {
             return super.runAndReset();
         } else {
             abort();
         }
-
         return false;
     }
 
@@ -138,14 +156,15 @@ public class ManagedFutureTask<V> extends FutureTask<V> implements Future<V> {
     public boolean cancel(boolean mayInterruptIfRunning) {
         boolean result = super.cancel(mayInterruptIfRunning);
         if (result && taskListener != null) {
+            ContextHandle contextHandleForReset = null;
             try {
                 if (isContextualCallback) {
-                    setupContext();
+                    contextHandleForReset = setupContext();
                 }
                 taskListener.taskAborted(this, executor.getExecutorForTaskListener(), task, new CancellationException());
             } finally {
                 if (isContextualCallback) {
-                    resetContext();
+                    resetContext(contextHandleForReset);
                 }
             }
         }
@@ -155,14 +174,15 @@ public class ManagedFutureTask<V> extends FutureTask<V> implements Future<V> {
 
     public void submitted() {
         if (taskListener != null) {
+            ContextHandle contextHandleForReset = null;
             try {
                 if (isContextualCallback) {
-                    setupContext();
+                    contextHandleForReset = setupContext();
                 }
                 taskListener.taskSubmitted(this, executor.getExecutorForTaskListener(), task);
             } finally {
                 if (isContextualCallback) {
-                    resetContext();
+                    resetContext(contextHandleForReset);
                 }
             }
         }
@@ -177,14 +197,15 @@ public class ManagedFutureTask<V> extends FutureTask<V> implements Future<V> {
         }
 
         if (taskListener != null && isCancelled()) { // FIXME: only when cancelled?!?
+            ContextHandle contextHandleForReset = null;
             try {
                 if (isContextualCallback) {
-                    setupContext();
+                    contextHandleForReset = setupContext();
                 }
                 taskListener.taskDone(this, executor.getExecutorForTaskListener(), task, new CancellationException());
             } finally {
                 if (isContextualCallback) {
-                    resetContext();
+                    resetContext(contextHandleForReset);
                 }
             }
         }

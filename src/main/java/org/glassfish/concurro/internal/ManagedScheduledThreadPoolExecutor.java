@@ -42,6 +42,7 @@ import java.util.concurrent.locks.ReentrantLock;
 
 import org.glassfish.concurro.AbstractManagedExecutorService;
 import org.glassfish.concurro.AbstractManagedThread;
+import org.glassfish.concurro.spi.ContextHandle;
 
 /**
  * ThreadPoolExecutor for running tasks submitted to
@@ -321,14 +322,14 @@ public class ManagedScheduledThreadPoolExecutor extends ScheduledThreadPoolExecu
 
    @Override
     protected void afterExecute(Runnable r, Throwable t) {
-        super.afterExecute(r, t);
-
-        ManagedScheduledThreadPoolExecutor.ManagedScheduledFutureTask task = (ManagedScheduledThreadPoolExecutor.ManagedScheduledFutureTask) r;
-        try {
-            task.done(t /*task.getTaskRunException()*/);
+       ManagedScheduledThreadPoolExecutor.ManagedScheduledFutureTask task = (ManagedScheduledThreadPoolExecutor.ManagedScheduledFutureTask) r;
+       final ContextHandle contextHandleForReset = task.setupContext();
+       try {
+           super.afterExecute(r, t);
+           task.done(t /*task.getTaskRunException()*/);
         }
         finally {
-            task.resetContext();
+            task.resetContext(contextHandleForReset);
             // Kill thread if thread older than threadLifeTime
             if (threadLifeTime > 0) {
                 Thread thread = Thread.currentThread();
@@ -347,8 +348,12 @@ public class ManagedScheduledThreadPoolExecutor extends ScheduledThreadPoolExecu
         super.beforeExecute(t, r);
 
         ManagedFutureTask task = (ManagedFutureTask) r;
-        task.setupContext();
-        task.starting(t);
+        final ContextHandle contextHandleForReset = task.setupContext();
+        try {
+            task.starting(t);
+        } finally {
+            task.resetContext(contextHandleForReset);
+        }
     }
 
     public <V> ManagedFutureTask<V> newTaskFor(
@@ -523,20 +528,21 @@ public class ManagedScheduledThreadPoolExecutor extends ScheduledThreadPoolExecu
          * Overrides FutureTask version so as to reset/requeue if periodic.
          */
         @Override
-        public void run() {
+        protected void runOnContext() {
             boolean periodic = isPeriodic();
             if (!canRunInCurrentRunState(periodic)) {
                 cancel(false);
             }
             else if (!periodic) {
-                ManagedScheduledThreadPoolExecutor.ManagedScheduledFutureTask.super.run();
+                ManagedScheduledThreadPoolExecutor.ManagedScheduledFutureTask.super.runOnContext();
             }
-            else if (ManagedScheduledThreadPoolExecutor.ManagedScheduledFutureTask.super.runAndReset()) {
+            else if (ManagedScheduledThreadPoolExecutor.ManagedScheduledFutureTask.super.runAndResetOnContext()) {
                     setNextRunTime();
                     reExecutePeriodic(outerTask);
             }
         }
     }
+
 
     /**
      * Represents one task scheduled by TriggerControllerFuture
@@ -577,14 +583,14 @@ public class ManagedScheduledThreadPoolExecutor extends ScheduledThreadPoolExecu
         }
 
         @Override
-        public void run() {
+        protected void runOnContext() {
             if (controller.skipRun(Date.from(scheduledRunTime.toInstant()))) {
                 return;
             }
             ZonedDateTime lastRunStartTime = ZonedDateTime.now();
             Object lastResult = null;
             try {
-                super.run();
+                super.runOnContext();
                 lastResult = get();
             } catch (Throwable t) {
             }
