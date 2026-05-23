@@ -37,6 +37,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.glassfish.concurro.AbstractManagedExecutorService.RejectPolicy;
 import org.glassfish.concurro.spi.ContextSetupProvider;
@@ -282,6 +283,42 @@ public class ManagedScheduledExecutorServiceAdapterTest extends ManagedExecutorS
             LOG.log(INFO, "timeout: " + Instant.ofEpochMilli(timeout));
         }
         task.verifyAfterRun(classloaderName); // verify context is setup for task
+    }
+
+    @Test
+    public void testScheduleAtFixedRate_ContextReset() throws Exception {
+        final String classloaderName = "testScheduleAtFixedRate_ContextReset" + LocalDateTime.now();
+        ClassloaderContextSetupProvider contextCallback = new ClassloaderContextSetupProvider(classloaderName);
+        final AtomicInteger atomicInteger = new AtomicInteger(0);
+        Runnable task = () -> {
+            int i = atomicInteger.getAndIncrement();
+            System.out.println("Thread: "+Thread.currentThread().getId()+", i: "+i);
+            switch (i) {
+                case 0:
+                    try {
+                        System.out.println("Thread: "+Thread.currentThread().getId()+" sleeping...");
+                        Thread.sleep(3000);
+                    } catch (InterruptedException e) {
+                        throw new RuntimeException(e);
+                    }
+                case 1:
+                    System.out.println("Thread: "+Thread.currentThread().getId()+" not sleeping...");
+                default:
+            }
+        };
+        ManagedScheduledExecutorService instance = new ManagedScheduledExecutorServiceImpl(classloaderName, null, 0, false,
+                2,
+                5, TimeUnit.SECONDS,
+                0L,
+                new TestContextService(contextCallback),
+                RejectPolicy.ABORT).getAdapter();
+        ScheduledFuture future = instance.scheduleAtFixedRate(task, 0L, 1L, TimeUnit.SECONDS);
+        try {
+            Thread.sleep(6000);
+        } catch (InterruptedException e) {
+            throw new RuntimeException(e);
+        }
+        future.cancel(true);
     }
 
     @Test

@@ -40,7 +40,7 @@ public class ClassloaderContextSetupProvider implements ContextSetupProvider {
 
     @Override
     public ContextHandle saveContext(ContextService contextService) {
-        return new SavedContext(Thread.currentThread().getContextClassLoader());
+        return new SavedContext(Thread.currentThread());
     }
 
     @Override
@@ -49,34 +49,43 @@ public class ClassloaderContextSetupProvider implements ContextSetupProvider {
             throw new IllegalStateException(throwsOnSetupMessage);
         }
         classloaderBeforeSetup = Thread.currentThread().getContextClassLoader();
-
+        long threadIdBeforeSetup = Thread.currentThread().getId();
         SavedContext savedContext = (SavedContext)contextHandle;
         ClassLoader contextClassLoader =
                 new NamedClassLoader(classloaderName, savedContext.originalClassloader);
         Thread.currentThread().setContextClassLoader(contextClassLoader);
-        return new SavedContext(classloaderBeforeSetup);
+        return new SavedContext(classloaderBeforeSetup, threadIdBeforeSetup);
     }
 
     @Override
     public void reset(ContextHandle contextHandle) {
         numResetCalled++;
         SavedContext savedContext = (SavedContext)contextHandle;
-        Thread.currentThread().setContextClassLoader(savedContext.originalClassloader);
+        Thread currentThread = Thread.currentThread();
+        if (currentThread.getId() != savedContext.threadId) {
+            throw new IllegalStateException("Saved context threadId ("+savedContext.threadId+") doesn't match current thread("+currentThread.getId()+")");
+        }
+        currentThread.setContextClassLoader(savedContext.originalClassloader);
     }
 
     @Override
     public ContextHandle saveContext(ContextService contextService, Map<String, String> contextObjectProperties) {
         contextServiceProperties = contextObjectProperties;
-        return new SavedContext(Thread.currentThread().getContextClassLoader());
+        return new SavedContext(Thread.currentThread());
     }
 
     static class SavedContext implements ContextHandle {
         transient ClassLoader originalClassloader;
+        transient long threadId;
 
-        public SavedContext(ClassLoader originalClassloader) {
-            this.originalClassloader = originalClassloader;
+        public SavedContext(Thread thread) {
+            this(thread.getContextClassLoader(), thread.getId());
         }
 
+        public SavedContext(ClassLoader originalClassloader, long threadId) {
+            this.originalClassloader = originalClassloader;
+            this.threadId = threadId;
+        }
     }
 
 }
