@@ -17,16 +17,20 @@
 
 package org.glassfish.enterprise.concurrent;
 
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.logging.Level;
 import java.util.logging.Logger;
+
 import jakarta.enterprise.concurrent.LastExecution;
 import jakarta.enterprise.concurrent.ManagedExecutorService;
 import jakarta.enterprise.concurrent.ManagedScheduledExecutorService;
@@ -58,7 +62,7 @@ import org.junit.Test;
 
 
 public class ManagedScheduledExecutorServiceAdapterTest extends ManagedExecutorServiceAdapterTest {
- 
+
     /**
      * verifies that task got run when scheduled using schedule(Callable, delay, unit)
      */
@@ -389,7 +393,46 @@ public class ManagedScheduledExecutorServiceAdapterTest extends ManagedExecutorS
         taskListener.verifyCallback(ManagedTaskListenerImpl.SUBMITTED, future, instance, task, null);
         taskListener.verifyCallback(ManagedTaskListenerImpl.STARTING, future, instance, task, null, classloaderName);
     }
-    
+
+    @Test
+    public void testScheduleAtFixedRate_ConcurrentContextReset() throws Exception {
+        final String classloaderName = "testScheduleAtFixedRate_ConcurrentContextReset" + LocalDateTime.now();
+        final ManagedScheduledExecutorService instance = new ManagedScheduledExecutorServiceImpl(classloaderName, null, 0, false,
+                2,
+                0, TimeUnit.SECONDS,
+                0L,
+                new TestContextService(new ClassloaderContextSetupProvider(classloaderName)),
+                RejectPolicy.ABORT)
+                .getAdapter();
+        final int nTasks = 3;
+        final CountDownLatch countDownLatch = new CountDownLatch(nTasks);
+        final long taskPeriod = 1000;
+        final ManagedTaskListenerImpl managedTaskListener = new ManagedTaskListenerImpl() {
+            @Override
+            public void taskDone(Future<?> future, ManagedExecutorService executor, Object task, Throwable exception) {
+                super.taskDone(future, executor, task, exception);
+                if (exception != null) {
+                    // unexpected, for instance the first task late context reset did throw an exception
+                    fail(exception.getMessage());
+                } else {
+                    countDownLatch.countDown();
+                    if (countDownLatch.getCount() == nTasks-1) {
+                        // hold the first task long enough for the second to be done and reset its context
+                        try {
+                            Thread.sleep(2*taskPeriod);
+                        } catch (InterruptedException e) {
+                            throw new RuntimeException(e);
+                        }
+                    }
+                }
+            }
+        };
+        final ScheduledFuture<?> future = instance.scheduleAtFixedRate(new ManagedRunnableTask(managedTaskListener), 0L, taskPeriod, TimeUnit.MILLISECONDS);
+        // awaits for all tasks
+        countDownLatch.await();
+        future.cancel(false);
+    }
+
     @Test
     public void testScheduleWithFixedDelay()  {
         final String classloaderName = "testScheduleWithFixedDelay" + new Date(System.currentTimeMillis());
